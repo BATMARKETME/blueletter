@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Blue Love Letter | Ripple Explosion</title>
+  <style>
+    :root { --bg: #0b57d0; --fg: #ffffff; }
+    html, body { height: 100%; margin: 0; background: var(--bg); color: var(--fg); font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, "Helvetica Neue", Arial; overflow:hidden; }
+    .stage-wrap { position: relative; width: 100%; height: 100%; }
+    canvas { display: block; width: 100%; height: 100%; background: var(--bg); }
+    .hint { position: absolute; left: 16px; bottom: 12px; color: rgba(255,255,255,.85); font-size: 12px; opacity: .9; user-select: none; }
+    .add-button {position:absolute;top:10px;right:10px;background:rgba(255,255,255,0.2);border:1px solid rgba(255,255,255,0.4);border-radius:50%;width:32px;height:32px;display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:20px;color:var(--fg);}
+    .input-overlay{position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.4);display:none;align-items:center;justify-content:center;z-index:100;}
+    .input-box{background:#fff;padding:20px;border-radius:8px;display:flex;flex-direction:column;gap:10px;min-width:280px;}
+    .input-box label{color:#111}
+    .input-box input{padding:8px 10px;font-size:16px;border:1px solid #e5e7eb;border-radius:6px;}
+    .input-box button{padding:8px 10px;font-size:14px;border-radius:6px;border:1px solid #e5e7eb;background:#0b57d0;color:#fff;cursor:pointer;}
+  </style>
+</head>
+<body>
+  <div class="stage-wrap">
+    <canvas id="stage"></canvas>
+    <div class="hint">Phoebe</div>
+    <div class="add-button" id="addBtn">+</div>
+  </div>
+  <div class="input-overlay" id="inputOverlay">
+    <div class="input-box">
+      <label>Enter the text to display:</label>
+      <input type="text" id="userText" placeholder="Enter your text here"/>
+      <button id="confirmText">Confirm</button>
+    </div>
+  </div>
+
+<script>
+let phrase = "蓝色的情书";
+const canvas = document.getElementById('stage');
+const ctx = canvas.getContext('2d');
+let DPR = Math.max(1, window.devicePixelRatio || 1);
+
+const config = {
+  fontSize:15, letterSpacing:4, lineHeight:12,
+  radius:120, strengthMin:260, strengthMax:900, falloff:2,
+  velDamping:0.5, trailLen:6,
+  fallDelay:1.5,
+  fadeOutDuration:3,
+  appearProbability:0.01,
+
+  rippleInterval:3,
+  rippleMinRadius:40,   // 半径调大一点
+  rippleMaxRadius:80,   // 半径调大一点
+  rippleAmplitude:8,
+  rippleOutDuration:0.4,
+  rippleSpinMin:-2.0,
+  rippleSpinMax:2.0,
+  spinDamping:0.96,
+  maxRipples:7
+};
+
+let glyphs=[], nextCharIndex=0;
+let lastPointer={x:null,y:null,time:null};
+let fgColor, bgColor;
+
+let lastRippleTime=performance.now();
+let rippleBatchId=1;
+let activeRipples=[]; // 存在的批次
+
+function nextChar(){const ch=phrase[nextCharIndex%phrase.length]; nextCharIndex++; return ch;}
+
+function resizeCanvas(){
+  DPR = Math.max(1, window.devicePixelRatio || 1);
+  canvas.width = Math.round(window.innerWidth * DPR);
+  canvas.height = Math.round(window.innerHeight * DPR);
+  canvas.style.width = window.innerWidth+'px';
+  canvas.style.height = window.innerHeight+'px';
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+  fgColor = getComputedStyle(document.documentElement).getPropertyValue('--fg');
+  bgColor = getComputedStyle(document.documentElement).getPropertyValue('--bg');
+  ctx.font=`${config.fontSize}px ui-sans-serif`;
+  ctx.textBaseline='alphabetic';
+  layoutText();
+}
+window.addEventListener('resize', resizeCanvas);
+
+function layoutText(){
+  const c=config; glyphs.length=0;
+  const pad=24, maxW=canvas.width/DPR-pad*2, lh=c.fontSize+c.lineHeight;
+  let x=pad, y=pad+c.fontSize;
+  const charWidthCache=new Map();
+  function charW(ch){ if(!charWidthCache.has(ch)){ charWidthCache.set(ch, ctx.measureText(ch).width + c.letterSpacing); } return charWidthCache.get(ch); }
+  let i=0;
+  while(y+(lh-c.fontSize) <= canvas.height/DPR - pad){
+    const ch=phrase[i%phrase.length], w=charW(ch);
+    if(x+w > pad+maxW){ x=pad; y+=lh; if(y+(lh-c.fontSize) > canvas.height/DPR-pad) break; }
+    glyphs.push({
+      char: ch,x,y,tx:x,ty:y,
+      angle:0,angVel:0,vx:0,vy:0,alpha:1,state:'idle',trail:[],timer:0,fallSpeed:0,
+      individualDelay: Math.random()*c.fallDelay,
+      rx:0, ry:0, rAng:0, rippleTag:0
+    });
+    x += w; i++;
+  }
+}
+
+function triggerExplosion(px,py,radius){
+  for(const g of glyphs){
+    if(Math.hypot(g.x-px,g.y-py)<=radius){
+      explodeAt(px,py,radius); break;
+    }
+  }
+}
+
+canvas.addEventListener('pointerdown', ev=>{
+  const rect=canvas.getBoundingClientRect();
+  const px=(ev.clientX-rect.left)*(canvas.width/rect.width)/DPR;
+  const py=(ev.clientY-rect.top)*(canvas.height/rect.height)/DPR;
+  lastPointer={x:px,y:py,time:performance.now()};
+  triggerExplosion(px,py,config.radius);
+});
+
+canvas.addEventListener('pointermove', ev=>{
+  if(ev.buttons){
+    const rect=canvas.getBoundingClientRect();
+    const px=(ev.clientX-rect.left)*(canvas.width/rect.width)/DPR;
+    const py=(ev.clientY-rect.top)*(canvas.height/rect.height)/DPR;
+    let now=performance.now(), speed=0;
+    if(lastPointer.x!==null){
+      const dx=px-lastPointer.x, dy=py-lastPointer.y, dt=(now-lastPointer.time)/1000;
+      speed = dt>0 ? Math.hypot(dx,dy)/dt : 0;
+    }
+    lastPointer={x:px,y:py,time:now};
+    const radius = Math.max(40, config.radius - Math.min(speed/10, config.radius-40));
+    triggerExplosion(px,py,radius);
+  }
+});
+
+function explodeAt(px,py,radius){
+  const c=config, r=radius;
+  for(const g of glyphs){
+    const dx=g.x-px, dy=g.y-py, d=Math.hypot(dx,dy);
+    if(d<=r){
+      const t=1-d/r, influence=Math.pow(Math.max(0,Math.min(1,t)), c.falloff);
+      const strength=(Math.random()*(c.strengthMax-c.strengthMin)+c.strengthMin)*influence;
+      const baseAng=Math.atan2(dy,dx), jitter=(Math.random()*2-1)*Math.PI/3, ang=baseAng+jitter;
+      const ux=Math.cos(ang), uy=Math.sin(ang);
+      g.vx = ux*strength; g.vy = uy*strength; g.angVel=(Math.random()*12-6)*influence;
+      g.state='exploding'; g.trail.length=0; g.timer=0; g.fallSpeed=0; g.individualDelay=Math.random()*c.fallDelay;
+      g.rx=g.ry=0;g.rAng=0;g.rippleTag=0;
+    }
+  }
+}
+
+function drawGlyph(ch,x,y,ang){
+  ctx.save(); ctx.translate(x,y); if(ang) ctx.rotate(ang); ctx.fillText(ch,0,0); ctx.restore();
+}
+
+function maybeTriggerRipple(nowMs){
+  // 最多7个涟漪且间隔时间
+  if(activeRipples.length >= config.maxRipples) return;
+  if(nowMs - lastRippleTime < config.rippleInterval*1000) return;
+
+  lastRippleTime = nowMs;
+  const center = glyphs[Math.floor(Math.random()*glyphs.length)];
+  if(!center) return;
+
+  const radius = config.rippleMinRadius + Math.random()*(config.rippleMaxRadius - config.rippleMinRadius);
+  const batchId = rippleBatchId++;
+  const members=[];
+
+  for(const g of glyphs){
+    if(g.state !== 'idle') continue;
+    const dx = g.tx - center.tx;
+    const dy = g.ty - center.ty;
+    const dist = Math.hypot(dx,dy);
+    if(dist === 0) continue;
+    if(dist <= radius){
+      const influence = 1 - dist / radius;
+      const amp = config.rippleAmplitude * (0.6 + 0.4*Math.random()) * influence;
+      const ux = dx / dist, uy = dy / dist;
+      const spinVel = config.rippleSpinMin + Math.random()*(config.rippleSpinMax - config.rippleSpinMin);
+      g.rippleTag=batchId;g.rx=0;g.ry=0;g.rAng=0;
+      members.push({g, ux, uy, amp, spinVel});
+    }
+  }
+  if(members.length>0){
+    activeRipples.push({batchId, members, start:nowMs});
+  }
+}
+
+function tick(){
+  const nowMs = performance.now();
+  const dt=1/60;
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+  ctx.fillStyle=bgColor; ctx.fillRect(0,0,canvas.width/DPR,canvas.height/DPR);
+  ctx.fillStyle=fgColor;
+
+  maybeTriggerRipple(nowMs);
+
+  // 更新爆炸字符
+  for(const g of glyphs){
+    if(g.state==='exploding'){
+      g.timer+=dt;
+      if(g.timer < g.individualDelay){
+        const tau=Math.max(0.001,config.velDamping), decay=Math.exp(-dt/tau);
+        g.vx*=decay; g.vy*=decay; g.x+=g.vx*dt; g.y+=g.vy*dt; g.angle+=g.angVel*dt;
+      } else {
+        g.fallSpeed += 1000*dt;
+        g.y += g.fallSpeed*dt;
+        g.angle+=g.angVel*dt;
+        g.alpha -= dt/config.fadeOutDuration;
+        if(g.alpha<=0 || g.y>canvas.height/DPR){
+          g.state='empty';
+          g.x=g.tx; g.y=g.ty; g.angle=0; g.vx=g.vy=g.angVel=0; g.trail.length=0; g.alpha=1; g.fallSpeed=0;
+          g.rx=g.ry=0;g.rAng=0;g.rippleTag=0;
+        }
+      }
+      if(config.trailLen>0){ g.trail.push({x:g.x,y:g.y,angle:g.angle}); if(g.trail.length>config.trailLen) g.trail.shift(); }
+    }else if(g.state==='empty'){
+      if(Math.random()<config.appearProbability){g.char=nextChar();g.alpha=1;g.state='idle';}
+      g.x=g.tx; g.y=g.ty;
+    }else{
+      g.x = g.tx + (g.rx||0);
+      g.y = g.ty + (g.ry||0);
+    }
+  }
+
+  // 更新所有涟漪批次
+  for(let i=activeRipples.length-1;i>=0;i--){
+    const ripple=activeRipples[i];
+    const tElapsed=(nowMs - ripple.start)/1000;
+    if(tElapsed <= config.rippleOutDuration){
+      const u = tElapsed/config.rippleOutDuration;
+      for(const m of ripple.members){
+        const g=m.g;
+        if(g.state!=='idle' || g.rippleTag!==ripple.batchId) continue;
+        const offset = m.amp * u;
+        g.rx = m.ux * offset;
+        g.ry = m.uy * offset;
+        g.rAng += m.spinVel * dt;
+      }
+    }else{
+      let allStopped=true;
+      for(const m of ripple.members){
+        const g=m.g;
+        if(g.state!=='idle' || g.rippleTag!==ripple.batchId) continue;
+        g.rx = m.ux * m.amp;
+        g.ry = m.uy * m.amp;
+        // 衰减角速度，阈值0.25
+        m.spinVel *= config.spinDamping;
+        if(Math.abs(m.spinVel)>0.25){
+          g.rAng += m.spinVel * dt;
+          allStopped=false;
+        }else{
+          m.spinVel=0; // 停止自旋
+        }
+      }
+      if(allStopped){
+        for(const m of ripple.members){
+          if(m.g.rippleTag===ripple.batchId){m.g.rippleTag=0;}
+        }
+        activeRipples.splice(i,1);
+      }
+    }
+  }
+
+  for(const g of glyphs){
+    if(g.trail && g.trail.length>0){
+      const len=g.trail.length;
+      for(let i=0;i<len;i++){
+        const a=0.3*(i+1)/(len+1);
+        ctx.globalAlpha=a;
+        const seg=g.trail[i];
+        drawGlyph(g.char,seg.x,seg.y,seg.angle);
+      }
+    }
+    ctx.globalAlpha=g.alpha;
+    const totalAngle=(g.angle||0)+(g.rAng||0);
+    drawGlyph(g.char,g.x,g.y,totalAngle);
+  }
+  ctx.globalAlpha=1;
+
+  requestAnimationFrame(tick);
+}
+
+resizeCanvas();
+requestAnimationFrame(tick);
+
+const addBtn=document.getElementById('addBtn');
+const overlay=document.getElementById('inputOverlay');
+const confirmText=document.getElementById('confirmText');
+addBtn.addEventListener('click',()=>{ overlay.style.display='flex'; });
+confirmText.addEventListener('click',()=>{
+  const newText=document.getElementById('userText').value.trim();
+  if(newText){ phrase=newText; nextCharIndex=0; layoutText(); activeRipples=[]; }
+  overlay.style.display='none';
+});
+</script>
+</body>
+</html>
